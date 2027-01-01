@@ -437,7 +437,7 @@
 <div class="parse-panel no-print" id="parse-panel"><h2>Text or dictate job details</h2>
 <p>Use your phone keyboard mic, paste a message, or type one detail per line. Review before applying. No network or AI key.</p>
 <textarea id="parse-input" placeholder="Name: ...&#10;Customer: ...&#10;Section 1: footing 100 ft x 24 in x 12 in&#10;Yards: 20&#10;Pump: ..."></textarea>
-<button class="btn btn-blue" type="button" onclick="review()">Review message</button>
+<label>Open notes (.txt) <input id="text-import" type="file" accept=".txt,text/plain"></label><button class="btn btn-blue" type="button" onclick="review()">Review message</button>
 <button class="btn btn-toggle" type="button" onclick="exportJob()">Save job JSON</button>
 <label>Open saved job <input id="job-import" type="file" accept=".json,application/json"></label>
 <div id="parse-result" aria-live="polite"></div></div>
@@ -1097,7 +1097,7 @@
       <textarea id="additional-notes" placeholder="" aria-label="Additional Notes"></textarea>
     </div>
 
-<section><h2>Additional job records</h2><div id="extra-records"></div><h2>Open items / clarification</h2><div id="open-records"></div><p class="no-print"><button class="btn btn-blue" onclick="extras.push({kind:'Record',text:''});renderExtras()">Add record</button><button class="btn btn-blue" onclick="openItems.push('');renderExtras()">Add open item</button></p></section>
+<section><h2>Additional job records</h2><div id="extra-records"></div><h2>Open items / clarification</h2><p id="pour-reconciliation" role="status" hidden style="border-left:4px solid #b45309;padding:8px;background:#fff7ed"></p><div id="open-records"></div><p class="no-print"><button class="btn btn-blue" onclick="extras.push({kind:'Record',text:''});renderExtras()">Add record</button><button class="btn btn-blue" onclick="openItems.push('');renderExtras()">Add open item</button></p></section>
     <!-- SAVE AS PDF -->
     <button class="btn btn-green no-print" onclick="savePDF()" type="button" aria-label="Save form as PDF">
       Save as PDF
@@ -1578,7 +1578,7 @@ const field=(scope,key)=>scope===0?globals().find(e=>label(e).toLowerCase()===ke
 const get=e=>e.type==="checkbox"||e.type==="radio"?e.checked:e.value;
 const keymap={"retaining wall mode":"Retaining Wall Mode","rw single mat":"RW Single Mat","rw double mat":"RW Double Mat","rw triple mat":"RW Triple Mat",
 name:"Name",date:"Date Poured","date poured":"Date Poured",address:"Job Address","job address":"Job Address",customer:"Customer",builder:"Builder",city:"City or County",county:"City or County","city/county":"City or County","city or county":"City or County",yards:"Yards Poured","yards poured":"Yards Poured",psi:"Strength PSI",strength:"Strength PSI",additives:"Additives",notes:"Additional Notes","additional notes":"Additional Notes","lumber notes":"Lumber Notes",length:"Length in feet",width:"Width in inches",depth:"Depth in inches","footer length":"Length in feet","footer width":"Width in inches","footer depth":"Depth in inches",bulkheads:"Bulkheads Quantity","bulkhead height":"Bulkheads Height",piers:"Piers Quantity","pier size":"Pier Size","rebar qty":"Rebar Quantity","rebar size":"Rebar Size",fireplace:"Fireplace","porch pad":"Porch Pad","section notes":"Section Notes","paint boxes":"Paint Boxes Quantity","paint cans":"Paint Cans Quantity","chairs":"Chairs Boxes Quantity","pins":"Grade Pins Boxes Quantity","grade pins":"Grade Pins Boxes Quantity","plywood":"Plywood Sheets Quantity","2x4x16":"2x4x16 Quantity","minix hours":"MiniX Hours","skid hours":"Skid or Dingo Hours","hammer hours":"Hammer Hours","step pad hours":"Step Pad Hours"};
-let pending=[],extras=[],openItems=[];
+let pending=[],extras=[],openItems=[],sourceNotes=[];
 function addLog(kind,text){extras.push({kind,text})}
 function valFor(e,raw){
  if(e.type==="checkbox"||e.type==="radio"){if(/^(yes|true|1|on|checked)$/i.test(String(raw)))return true;if(/^(no|false|0|off|unchecked)$/i.test(String(raw)))return false;throw Error("Use yes/no.");}
@@ -1593,6 +1593,31 @@ function valFor(e,raw){
  if(e.tagName==="SELECT"){let opt=Array.from(e.options).find(o=>o.value.toLowerCase()===String(raw).toLowerCase()||o.text.toLowerCase()===String(raw).toLowerCase());if(!opt)throw Error("Choose a listed value");return opt.value;}
  return String(raw).trim();
 }
+function normalizeDictation(input){
+ // Context-only word numbers. Keep names/address text untouched.
+ const small={zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};
+ const words=Object.keys(small).join("|");const numeric=new RegExp("^(?:"+words+")(?:[ -](?:"+words+"|hundred|thousand|and))*$","i");
+ function quantity(str){
+   if(!numeric.test(str.trim()))return str;
+   let total=0,current=0;
+   for(const w of str.toLowerCase().trim().split(/[ -]+/)){if(w==="and")continue;if(w==="hundred")current*=100;else if(w==="thousand"){total+=current*1000;current=0}else current+=small[w]}
+   return String(total+current);
+ }
+ const countPattern="(?:"+words+")(?:[ -](?:"+words+"|hundred|thousand|and))*";
+ const units="(?:cubic\\s+yards?|yards?|feet|foot|inches|inch|hours?|hrs?|boxes?|cans?|sticks?|bulkheads?|piers?|linear\\s+(?:feet|foot|ft)|psi)";
+ return input.split(/\n/).map(line=>{
+   if(/^(?:name|customer|address|job address|builder|city|county|notes|additional notes|section notes)\s*:/i.test(line))return line;
+   let x=line.replace(/[’′]/g,"'").replace(/[“”″]/g,'"');
+   x=x.replace(new RegExp("\\bnumber\\s+("+countPattern+"|\\d+)\\b","gi"),(_,n)=>"#"+quantity(n));
+   x=x.replace(new RegExp("\\b("+countPattern+")\\s+("+units+")\\b","gi"),(_,n,u)=>quantity(n)+" "+u);
+   x=x.replace(new RegExp("^((?:yards|psi|length|width|depth|chairs|pins|paint boxes|paint cans|rebar qty)\\s*:\\s*)("+countPattern+")$","i"),(_,k,n)=>k+quantity(n));
+   x=x.replace(/\bcubic\s+yards?\b/gi,"yards").replace(/\bp\s*\.?\s*s\s*\.?\s*i\.?\b/gi,"psi").replace(/\bpounds per square inch\b/gi,"psi");
+   x=x.replace(/\b(\d+(?:\.\d+)?)\s*(feet|foot|ft|inches|inch|in)\s+by\s+(?=\d)/gi,"$1 $2 x ");
+   x=x.replace(/\btwo by four by sixteen\b/gi,"2x4x16").replace(/\b2 by 4 by 16\b/gi,"2x4x16");
+   x=x.replace(/\bI\s*M\s*I\b/gi,"IMI").replace(/\bS\s*R\s*M\b/gi,"SRM");
+   return x;
+ }).join("\n");
+}
 function parse(raw){
  let scope=1, ops=[], unknown=[]; const add=(key,v,s=scope,src="")=>{
    const k=keymap[key.toLowerCase()]||key;let e=field(0,k), target=0;if(!e){target=s;e=field(s,k)}
@@ -1600,21 +1625,37 @@ function parse(raw){
    try{let x=valFor(e,v);const id=target+":"+label(e);let old=ops.find(o=>o.id===id);if(old){if(old.value!==x){old.conflict=true;unknown.push("Conflicting "+label(e)+": "+old.value+" / "+x+" — edit review");}return} ops.push({id,scope:target,field:label(e),value:x,source:src,selected:true});}catch(err){unknown.push((src||key+": "+v)+" — "+err.message)}
  };
  const extra=(kind,s)=>ops.push({scope:-1,field:kind,value:s,source:s,selected:true});
- for(let line of raw.split(/\n|;/).map(s=>s.trim()).filter(Boolean)){
+ for(let line of normalizeDictation(raw).split(/\n|;|,\s*(?=(?:\d+(?:\.\d+)?\s+(?:box(?:es)?|bulkheads?|yards?|hours?|#|rebar|piers?|2x4x16|cans?|sheets?)|\d{2}\s*m\s+(?:cpp|brundage)|(?:pump|supplier|strength|additives|crew|notes|builder|customer|date|address|section)\s*:))/i).map(s=>s.trim()).filter(Boolean)){
   let m=line.match(/^(?:section|footing|footer)\s+(\d+)\s*[:,-]?\s*(.*)$/i);
   if(m){scope=+m[1];if(scope<1||scope>500){unknown.push(line+" — invalid section");continue}line=m[2];if(!line)continue;}
   if((m=line.match(/^(?:footing|footer)\s*:?\s*(\d+(?:\.\d+)?)\s*(?:ft|feet|')\s*[x×]\s*(\d+(?:\.\d+)?)\s*(?:in|inches|")\s*[x×]\s*(\d+(?:\.\d+)?)\s*(?:in|inches|")$/i))){add("length",m[1],scope,line);add("width",m[2],scope,line);add("depth",m[3],scope,line);continue}
   if((m=line.match(/^([\d.]+)\s*(?:total\s+)?(?:linear\s+)?(?:ft|feet|foot)\s+(?:for|of)\s+(?:the\s+)?(?:house|footer|footing)s?$/i))){add("length",m[1],scope,line);continue}
   if((m=line.match(/^([\d.]+)\s+yards?\s+(?:from\s+)?(.+)$/i))){extra("Concrete pour",line);continue}
-  if((m=line.match(/^(?:pour|pump|crew|labor|equipment|supply|material|lumber|flatwork|open item|todo|task)\s*:\s*(.+)$/i))){extra(line.split(":")[0],m[1]);continue}
+  if((m=line.match(/^(\d+(?:\.\d+)?)\s+bulkheads?(?:\s+(\d+(?:\.\d+)?\s*(?:ft|feet|foot|'|in|inches|")))\s*(?:tall|high|height)?(?:\s*[x×]\s*(\d+(?:\.\d+)?\s*(?:ft|feet|foot|'|in|inches|")))??\s*(?:wide|width)?$/i))){extra("Bulkhead source (section "+scope+")",line);add("bulkheads",m[1],scope,line);add("bulkhead height",m[2],scope,line);if(m[3])extra("Bulkhead width (section "+scope+")",m[3]);continue}
+  if((m=line.match(/^(\d+)\s+bulkheads?$/i))){add("bulkheads",m[1],scope,line);continue}
+  if((m=line.match(/^(\d+)\s+rebar\s*#(\d+)\s*(?:x\s*(\d+)\s*(?:continual|continuous|longitudinal))?$/i))){add("rebar qty",m[1],scope,line);add("rebar size","#"+m[2],scope,line);if(m[3])extra("Longitudinal runs (section "+scope+")",m[3]+" continuous #"+m[2]);continue}
+  if(/\bbundles?\b/i.test(line)&&/rebar|#\d/i.test(line)){extra("Rebar source (section "+scope+")",line);unknown.push("Rebar bundles: confirm sticks per bundle before calculating quantity — "+line);continue}
+  if((m=line.match(/^(\d+(?:\.\d+)?)\s*(?:psi)\b(?:\s+(.*))?$/i))){add("psi",m[1],scope,line);if(m[2])extra("Concrete details",m[2]);continue}
+  if((m=line.match(/^(?:pump|pump company)\s*:\s*(.+)$|^(\d{2}\s*m\s+(?:brundage|cpp)(?:\s+pump)?)$/i))){let v=m[1]||m[2];extra("Pump source",v);if(/\bbrundage\b/i.test(v))add("Brundage Pump Company","yes",scope,line);else if(/\bcpp\b/i.test(v))add("CPP Pump Company","yes",scope,line);else add("Other Pump Company",v,scope,line);continue}
+  if((m=line.match(/^(?:supplier|concrete company)\s*:\s*(.+)$/i))){let v=m[1];if(/^imi$/i.test(v))add("IMI Concrete Company","yes",scope,line);else if(/^srm$/i.test(v))add("SRM Concrete Company","yes",scope,line);else add("Other Concrete Company",v,scope,line);continue}
+  if((m=line.match(/^crew\s*:\s*([^|]+)\|([^|]+)\|\s*(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)?$/i))){ops.push({scope:-2,field:"Crew member (name | role | hours)",value:[m[1].trim(),m[2].trim(),m[3]].join(" | "),source:line,selected:true});continue}
+  if(/check time app|pull (?:the )?ticket|check (?:the )?ticket|time pending|hours pending/i.test(line)){unknown.push(line);continue}
+  if((m=line.match(/^(?:porch pad|fireplace)\s+(.+)$/i))){add(line.toLowerCase().startsWith("porch")?"porch pad":"fireplace",m[1],scope,line);continue}
+  if((m=line.match(/^(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\s*(?:on\s+)?(minix|mini x|hammer|skid(?: loader)?|dingo|step pad)\b\s*(.*)$/i))){let key=/mini/i.test(m[2])?"MiniX":/hammer/i.test(m[2])?"Hammer":/step/i.test(m[2])?"Step Pad":"Skid or Dingo";add(key+" Hours",m[1],scope,line);if(m[3])add(key+" Description",m[3],scope,line);continue}
+  if((m=line.match(/^(\d+(?:\.\d+)?)\s+(box(?:es)?|cans?|sheets?)\s*(?:of\s+)?(paint|chairs|grade pins|pins|plywood)$/i))){let k=m[3].toLowerCase()==="paint"?(/can/i.test(m[2])?"paint cans":"paint boxes"):m[3];add(k,m[1],scope,line);continue}
+  if((m=line.match(/^(\d+)\s+2\s*[x×]\s*4\s*[x×]\s*16(?:'|\s*ft)?$/i))){add("2x4x16",m[1],scope,line);continue}
+  if((m=line.match(/^(?:pour|crew|labor|equipment|supply|material|lumber|flatwork|open item|todo|task)\s*:\s*(.+)$/i))){extra(line.split(":")[0],m[1]);continue}
   if((m=line.match(/^([^:=]+)\s*[:=]\s*(.+)$/))){let k=m[1].trim(),v=m[2].trim();if(/^(supplier|concrete company|pump company)$/i.test(k)){extra(k,v);continue;}add(k,v,scope,line);continue}
   if((m=line.match(/^(\d+(?:\.\d+)?)\s+(?:box(?:es)?\s+(?:of\s+)?)?(chairs|pins|grade pins|paint boxes|paint cans|plywood)$/i))){add(m[2],m[1],scope,line);continue}
   if((m=line.match(/^(\d+)\s+(?:sticks?\s+)?(?:rebar\s+)?#(\d+)\s*(?:sticks?)?$/i))){add("rebar qty",m[1],scope,line);add("rebar size","#"+m[2],scope,line);continue}
   unknown.push(line);
  }
  const pours=ops.filter(o=>o.field==="Concrete pour");
- if(pours.length===1){let m=pours[0].value.match(/^([\d.]+)\s+yards?\s+(?:from\s+)?(.+)$/i);if(m){add("yards",m[1],1,pours[0].source);if(/^imi$/i.test(m[2]))add("IMI Concrete Company","yes",1,pours[0].source);else if(/^srm$/i.test(m[2]))add("SRM Concrete Company","yes",1,pours[0].source);else add("Other Concrete Company",m[2],1,pours[0].source)}}
- if(pours.length>1)unknown.push("Multiple pours recorded separately; confirm total yards and primary supplier manually.");
+ const priorPours=extras.filter(o=>o.kind==="Concrete pour");
+ // An identical source note is a replay, not an instruction to restore its old total.
+ const newPours=pours.filter(o=>!priorPours.some(x=>x.text===o.value));
+ if(newPours.length===1&&priorPours.length===0){let m=newPours[0].value.match(/^([\d.]+)\s+yards?\s+(?:from\s+)?(.+)$/i);if(m){add("yards",m[1],1,newPours[0].source);if(/^imi$/i.test(m[2]))add("IMI Concrete Company","yes",1,newPours[0].source);else if(/^srm$/i.test(m[2]))add("SRM Concrete Company","yes",1,newPours[0].source);else add("Other Concrete Company",m[2],1,newPours[0].source)}}
+ if(newPours.length>0&&newPours.length+priorPours.length>1)unknown.push("Multiple pours recorded separately; confirm total yards and supplier allocation manually.");
  return {ops,unknown};
 }
 function review(){
@@ -1624,17 +1665,45 @@ function review(){
  pending.forEach(o=>{let row=document.createElement("label");row.className="phone-review";let cb=document.createElement("input");cb.type="checkbox";cb.checked=!o.conflict;cb.onchange=()=>o.selected=cb.checked;o.selected=cb.checked;let title=document.createElement("span");title.textContent=(o.scope>0?"Section "+o.scope+" · ":"")+o.field+(o.conflict?" (conflict)":"");let x=document.createElement("input");x.value=String(o.value);x.oninput=()=>{o.value=x.value};row.append(cb,title,x);dest.append(row)});
  if(r.unknown.length){const p=document.createElement("p");p.textContent="Needs clarification (kept as open items):";dest.append(p);const ta=document.createElement("textarea");ta.id="review-open";ta.value=r.unknown.join("\n");dest.append(ta)}
  const b=document.createElement("button");b.type="button";b.className="btn btn-green";b.textContent="Apply selected changes";b.onclick=()=>applyReview();dest.append(b);
+ const printBtn=document.createElement("button");printBtn.type="button";printBtn.className="btn btn-blue";printBtn.textContent="Apply selected and print / Save PDF";printBtn.onclick=()=>{if(applyReview())window.print()};dest.append(printBtn);
 }
-function applyReview(){let errs=[];const selected=pending.filter(o=>o.selected);for(const o of selected){if(o.scope<0)continue;try{valFor(field(o.scope,o.field),o.value)}catch(e){errs.push(o.field+": "+e.message)}}if(errs.length){alert(errs.join("\n"));return}
- const open=$("#review-open")?.value.split("\n").filter(Boolean)||[];
- for(const o of selected){if(o.scope<0){if(!extras.some(a=>a.kind===o.field&&a.text===o.value))addLog(o.field,o.value);continue}while(sectionCount<o.scope)addSection();let e=field(o.scope,o.field);const v=valFor(e,o.value);if(e.type==="radio"||e.type==="checkbox")e.checked=v;else e.value=v;e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));if(e.checked&&["imi","srm"].includes(e.id))updateConcreteCompany(e.id);if(e.checked&&["pump-cpp","pump-brundage"].includes(e.id))updatePumpCompany(e.id.slice(5));if(e.id==="other-company"&&e.value){$("#imi").checked=false;$("#srm").checked=false}if(e.id==="pump-other"&&e.value){$("#pump-cpp").checked=false;$("#pump-brundage").checked=false}}
+function applyReview(){let errs=[];const selected=pending.filter(o=>o.selected);for(const o of selected){if(o.scope===-2){if(!/^.+\|.+\|\s*\d+(?:\.\d+)?\s*$/.test(o.value))errs.push("Crew: use name | role | hours");continue}if(o.scope<0)continue;try{valFor(field(o.scope,o.field),o.value)}catch(e){errs.push(o.field+": "+e.message)}}if(errs.length){alert(errs.join("\n"));return}
+ const open=$("#review-open")?.value.split("\n").filter(Boolean)||[];const raw=$("#parse-input").value.trim();if(raw&&!sourceNotes.includes(raw))sourceNotes.push(raw);
+ for(const o of selected){if(o.scope===-2){const [name,role,hours]=o.value.split("|").map(x=>x.trim());let rows=$$("#crew-table tr").map(r=>controls(r)).filter(a=>a.length===3);const found=rows.find(a=>a[0].value.toLowerCase()===name.toLowerCase());if(found){if(found[1].value!==role||found[2].value!==hours){const note="Crew clarification: "+o.value+" conflicts with existing entry; confirm manually.";if(!openItems.includes(note))openItems.push(note)}}else{let target=rows.find(a=>!a.some(e=>e.value));if(!target){addCrewMember();target=controls($("#crew-table").rows[$("#crew-table").rows.length-1])}target.forEach((e,i)=>e.value=[name,role,hours][i]);}continue}if(o.scope<0){if(!extras.some(a=>a.kind===o.field&&a.text===o.value))addLog(o.field,o.value);continue}while(sectionCount<o.scope)addSection();let e=field(o.scope,o.field);const v=valFor(e,o.value);if(e.type==="radio"||e.type==="checkbox")e.checked=v;else e.value=v;e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));if(e.checked&&["imi","srm"].includes(e.id))updateConcreteCompany(e.id);if(e.checked&&["pump-cpp","pump-brundage"].includes(e.id))updatePumpCompany(e.id.slice(5));if(e.id==="other-company"&&e.value){$("#imi").checked=false;$("#srm").checked=false}if(e.id==="pump-other"&&e.value){$("#pump-cpp").checked=false;$("#pump-brundage").checked=false}}
  open.forEach(s=>{if(!openItems.includes(s))openItems.push(s)});
- renderExtras();pending=[];$("#parse-input").value="";$("#parse-result").textContent="Applied. Add more notes whenever you're ready.";
+ renderExtras();pending=[];$("#parse-input").value="";$("#parse-result").textContent="Applied. Add more notes whenever you're ready.";return true;
 }
 window.addEventListener("beforeprint",()=>{$$("textarea").filter(e=>!e.closest(".no-print")).forEach(e=>{let x=document.createElement("div");x.className="print-copy";x.style.whiteSpace="pre-wrap";x.textContent=e.value;e.after(x);e.style.display="none"})});
 window.addEventListener("afterprint",()=>{$$(".print-copy").forEach(e=>{e.previousElementSibling.style.display="";e.remove()})});
-function renderExtras(){for(const [id,arr] of [["extra-records",extras],["open-records",openItems]]){const root=$("#"+id);root.replaceChildren();arr.forEach((x,i)=>{let p=document.createElement("div"),t=document.createElement("textarea");t.value=typeof x==="string"?x:x.kind+": "+x.text;t.onchange=()=>{if(id==="open-records")arr[i]=t.value;else arr[i]={kind:"Record",text:t.value}};let b=document.createElement("button");b.textContent="Remove";b.className="btn no-print";b.onclick=()=>{arr.splice(i,1);renderExtras()};p.append(t,b);root.append(p)})}}
-function snapshot(){return {schema:"concrete-job-v1",fields:globals().map(e=>[label(e),get(e)]),sections:$$('#sections-container .section').map(s=>controls(s).map(e=>[label(e),get(e)])),crew:$$('#crew-table tr').map(r=>controls(r).map(get)).filter(a=>a.length),records:extras,openItems}}
+// This is a derived reconciliation, not a new source fact. Recomputed on
+// every edit/load/print; JSON retains the exact reported records and current total.
+function reconcilePours(records,total){
+ const notes=records.filter(r=>r.kind==="Concrete pour");
+ if(!notes.length)return {historical:false,message:""};
+ const vals=notes.map(r=>{const m=r.text.match(/^([\d.]+)\s+yards?\b/i);return m&&Number.isFinite(Number(m[1]))?Number(m[1]):null});
+ const n=total===""||total==null?null:Number(total);
+ if(vals.some(v=>v===null)||n===null||!Number.isFinite(n))return {historical:true,message:"OPEN ITEM — Reported pour notes retained as source records. Confirm current total and supplier allocation; quantities are not reconciled."};
+ const sum=vals.reduce((a,b)=>a+b,0);
+ if(Math.abs(sum-n)<1e-7)return {historical:false,message:"Reported pour-note quantities total "+sum+" yd and agree arithmetically with current entered total. Supplier allocation is as reported, not independently verified."};
+ return {historical:true,message:"OPEN ITEM — Current Yards Poured: "+n+" yd. Earlier reported pour note"+(notes.length===1?"":"s")+" total: "+sum+" yd. Source note"+(notes.length===1?" is":"s are")+" retained for history; do not treat as current allocation. Confirm corrected allocation by supplier."};
+}
+function refreshReconciliation(){
+ const result=reconcilePours(extras,$("#yards-tens").value);
+ const dst=$("#pour-reconciliation");dst.textContent=result.message;dst.hidden=!result.message;
+ $$(".pour-source-label").forEach(e=>{e.textContent=result.historical?"Historical reported pour (not current allocation)":"Reported pour source note"});
+}
+function renderExtras(){
+ for(const [id,arr] of [["extra-records",extras],["open-records",openItems]]){
+  const root=$("#"+id);root.replaceChildren();arr.forEach((x,i)=>{
+   let p=document.createElement("div"),t=document.createElement("textarea");
+   if(typeof x==="string"){t.value=x;t.onchange=()=>{arr[i]=t.value}}
+   else{let caption=document.createElement("strong");caption.textContent=x.kind;if(x.kind==="Concrete pour")caption.className="pour-source-label";p.append(caption);t.value=x.text;t.oninput=()=>{arr[i]={kind:x.kind,text:t.value};refreshReconciliation()}}
+   let b=document.createElement("button");b.textContent="Remove";b.className="btn no-print";b.onclick=()=>{arr.splice(i,1);renderExtras()};p.append(t,b);root.append(p)
+  });
+ }
+ refreshReconciliation();
+}
+function snapshot(){return {schema:"concrete-job-v1",fields:globals().map(e=>[label(e),get(e)]),sections:$$('#sections-container .section').map(s=>controls(s).map(e=>[label(e),get(e)])),crew:$$('#crew-table tr').map(r=>controls(r).map(get)).filter(a=>a.length),records:extras,openItems,sourceNotes}}
 function loadJob(job){
  if(!job||job.schema!=="concrete-job-v1"||!Array.isArray(job.fields)||!Array.isArray(job.sections)||job.sections.length<1||job.sections.length>500||!Array.isArray(job.crew)||job.crew.length>2000||!Array.isArray(job.records)||!Array.isArray(job.openItems))throw Error("Invalid concrete-job-v1 document");
  const set=(e,v)=>{if(!e)return;if(typeof v!=="string"&&typeof v!=="boolean"&&typeof v!=="number")throw Error("Invalid field value");if(e.type==="checkbox"||e.type==="radio")e.checked=v===true;else e.value=String(v)};
@@ -1642,11 +1711,14 @@ function loadJob(job){
  globals().forEach(e=>set(e,e.type==="checkbox"||e.type==="radio"?false:""));
  job.fields.forEach(([k,v])=>set(field(0,k),v));job.sections.forEach((a,i)=>{controls($("#section-"+(i+1))).forEach(e=>set(e,e.type==="checkbox"||e.type==="radio"?false:""));a.forEach(([k,v])=>set(field(i+1,k),v));const s=$("#section-"+(i+1));let t=s.querySelector('[id^="retaining-wall-toggle-"]');toggleRetainingWall(t);let c=s.querySelector('[id^="piercustom-"]');enableCustomInput(c);});
  let table=$("#crew-table");while(table.rows.length>1)table.deleteRow(-1);job.crew.forEach(a=>{addCrewMember();controls(table.rows[table.rows.length-1]).forEach((e,i)=>set(e,a[i]||""))});if(!job.crew.length)addCrewMember();
- extras=job.records.map(x=>({kind:String(x.kind||"Record"),text:String(x.text||"")}));openItems=job.openItems.map(String);renderExtras();
+ extras=job.records.map(x=>({kind:String(x.kind||"Record"),text:String(x.text||"")}));openItems=job.openItems.map(String);sourceNotes=Array.isArray(job.sourceNotes)?job.sourceNotes.map(String):[];renderExtras();
 }
 function exportJob(){const b=new Blob([JSON.stringify(snapshot(),null,2)],{type:"application/json"}), url=URL.createObjectURL(b),a=document.createElement("a");a.href=url;a.download="concrete-job.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+$("#text-import").onchange=async e=>{try{$("#parse-input").value=await e.target.files[0].text();review()}catch(err){alert(err.message)}e.target.value=""};
 $("#job-import").onchange=async e=>{try{const job=JSON.parse(await e.target.files[0].text());if(confirm("Replace the current form with this saved job?"))loadJob(job);}catch(err){alert(err.message)}e.target.value=""};
-window.PhoneJob={parse,snapshot,loadJob};
+$("#yards-tens").addEventListener("input",refreshReconciliation);
+window.addEventListener("beforeprint",refreshReconciliation);
+window.PhoneJob={parse,snapshot,loadJob,reconcilePours,normalizeDictation};
 const payload=document.getElementById("job-payload");if(payload?.textContent.trim())try{loadJob(JSON.parse(payload.textContent))}catch(e){alert("Could not open supplied job: "+e.message)}
 
 </script>
